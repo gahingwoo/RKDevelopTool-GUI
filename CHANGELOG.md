@@ -3,6 +3,16 @@
 Each release's notes come from its section here (packaging/release-notes.sh).
 Releases before 5.5.0 are listed on the GitHub releases page.
 
+## 5.7.2
+
+### Fixes
+
+- **No more crash right after the MD5 check on macOS** ([#87](https://github.com/gahingwoo/RKDevelopTool-GUI/issues/87)). Burning a raw image quit the app as soon as the MD5 reached 100%. A background task could be thrown away while its thread was still finishing; tasks now stay alive until their thread has returned.
+- **Paths with spaces work in the command line** ([#88](https://github.com/gahingwoo/RKDevelopTool-GUI/issues/88)). The command shown after a button press is quoted, so editing and running it keeps the path whole. Curly quotes count as quotes, `~` is the home folder, and an unquoted path with spaces is taken whole when it names an existing file.
+- Typing `wl 0` with an `update.img` in the command line is refused, as Burn Image refuses it: written raw, it would wipe the partition table and boot area.
+
+**Full Changelog**: https://github.com/gahingwoo/RKDevelopTool-GUI/compare/5.7.1...5.7.2
+
 ## 5.7.1
 
 ### Fixes
