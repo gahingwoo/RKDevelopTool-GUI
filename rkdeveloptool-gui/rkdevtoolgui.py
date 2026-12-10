@@ -39,7 +39,7 @@ from PySide6.QtWidgets import (
 from .utils import (
     RKTOOL, ToolValidator, parse_flash_info, calculate_file_md5,
     format_file_size, parse_partition_info, safe_slot, parse_chip_info, chip_from_device,
-    classify_image_file, WHOLE_IMAGE_KINDS
+    classify_image_file, is_rkfw_image, WHOLE_IMAGE_KINDS
 )
 from .workers import DeviceWorker, PartitionPPTWorker, CommandWorker
 from .widgets import AutoLoadCombo, CurrentPageTabWidget
@@ -1221,7 +1221,9 @@ class RKDevToolGUI(QMainWindow):
 
         # Surface the exact command for power users (copyable, scriptable).
         if hasattr(self, 'equiv_command_field'):
-            self.equiv_command_field.setText(' '.join(str(c) for c in cmd))
+            # Quoted, so a path with spaces survives editing it here or
+            # pasting it into a terminal.
+            self.equiv_command_field.setText(shlex.join(str(c) for c in cmd))
 
         self.command_worker = CommandWorker(cmd, description_key, self.manager)
         self.command_worker.idle_timeout = self.settings.get_int(
@@ -1650,20 +1652,36 @@ class RKDevToolGUI(QMainWindow):
             return True
         return super().eventFilter(obj, event)
 
+    # Where the file argument starts, for commands that end in a file.
+    _FILE_ARG = {"wl": 2, "wlx": 2, "rl": 3, "db": 1, "ul": 1, "gpt": 1, "prm": 1}
+    # macOS and input methods turn typed quotes into curly ones.
+    _CURLY_QUOTES = str.maketrans({"\u201c": '"', "\u201d": '"', "\u2018": "'", "\u2019": "'"})
+
     def parse_manual_command(self, text):
         """rkdeveloptool arguments from the command line, or None.
 
         A leading `rkdeveloptool` (or any path to it, as the field shows after
         a button press) is dropped; everything after it is passed as argv, so
-        nothing reaches a shell.
+        nothing reaches a shell. Since there's no shell, this does what one
+        would for a path: curly quotes count as quotes, a leading ~ is the
+        home folder, and an unquoted path with spaces is taken whole when
+        that names an existing file.
         """
         try:
-            args = shlex.split(text)
+            args = shlex.split(text.translate(self._CURLY_QUOTES))
         except ValueError:
             return None
         if args and os.path.basename(args[0]).lower() in ("rkdeveloptool", "rkdeveloptool.exe"):
             args = args[1:]
-        return args or None
+        if not args:
+            return None
+        args = [os.path.expanduser(a) if a.startswith("~") else a for a in args]
+        start = self._FILE_ARG.get(args[0].lower())
+        if start is not None and len(args) > start + 1:
+            joined = " ".join(args[start:])
+            if os.path.isfile(joined):
+                args = args[:start] + [joined]
+        return args
 
     def run_manual_command(self):
         text = self.equiv_command_field.text().strip()
@@ -1677,6 +1695,12 @@ class RKDevToolGUI(QMainWindow):
             self.show_message("Warning", "command_already_running", "Warning")
             return
         display = " ".join(shlex.quote(a) for a in ["rkdeveloptool", *args])
+        # Burn Image refuses an update.img at sector 0 (it would wipe the
+        # partition table and boot area); so does the command line.
+        if args[0].lower() == "wl" and len(args) >= 3 and operations._is_sector_zero(args[1]) \
+                and is_rkfw_image(args[2]):
+            self.show_message("rkfw_detected_title", "rkfw_detected_message", "Critical")
+            return
         if args[0].lower() in self._WRITING_COMMANDS:
             reply = QMessageBox.warning(
                 self, self.tr("manual_command_confirm_title"),

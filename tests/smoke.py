@@ -490,6 +490,20 @@ def check_settings_and_command_line(app):
                            ('rl 0 "unterminated', None), ("rkdeveloptool", None), ("", None)):
             if parse(text) != want:
                 errors.append(f"parse_manual_command({text!r}) = {parse(text)}, want {want}")
+        # #88: a path with spaces, typed with curly quotes, with ~, or not
+        # quoted at all (the field used to show it that way).
+        spaced = os.path.join(_tmp, "My Images - v3.9")
+        os.makedirs(spaced, exist_ok=True)
+        image = os.path.join(spaced, "MINI V500.IMG")
+        with open(image, "wb") as f:
+            f.write(b"\0" * 512)
+        home_image = image.replace(os.path.expanduser("~"), "~", 1)
+        for text in (f"wl 0 \u201c{image}\u201d", f"wl 0 \u2018{image}\u2019", f"wl 0 {image}",
+                     f"rkdeveloptool wl 0 {image}", f"wl 0 '{home_image}'"):
+            if parse(text) != ["wl", "0", image]:
+                errors.append(f"parse_manual_command({text!r}) = {parse(text)}")
+        if parse("wl 0 /no/such file.img") != ["wl", "0", "/no/such", "file.img"]:
+            errors.append("an unquoted path that doesn't exist was joined anyway")
 
         field = window.equiv_command_field
         field.setText("rci")
@@ -3197,6 +3211,50 @@ def check_burn_address(app):
         ops._burn_file = real
 
 
+def check_command_line_paths(app):
+    """The command field shows a path with spaces quoted, so running it
+    again keeps it whole, and a typed `wl 0` of an update.img is refused
+    like Burn Image refuses it (#88)."""
+    import shlex
+
+    from rkdeveloptool_gui.utils import RKTOOL
+
+    work = os.path.join(_tmp, "Echo Mini v5.0.0")
+    os.makedirs(work, exist_ok=True)
+    image = os.path.join(work, "MINI V500.IMG")
+    with open(image, "wb") as f:
+        f.write(b"\0" * 512)
+    rkfw = os.path.join(work, "update v1.img")
+    with open(rkfw, "wb") as f:
+        f.write(b"RKFW" + b"\0" * 1020)
+    window = RKDevToolGUI(TranslationManager(lang="en", settings=AppSettings()),
+                          settings=AppSettings())
+    window.stop_device_detection()
+    try:
+        window.run_command([RKTOOL, "rl", "0x0", "0x1", image], "reading")
+        shown = window.equiv_command_field.text()
+        if shlex.split(shown)[1:] != ["rl", "0x0", "0x1", image] \
+                or window.parse_manual_command(shown) != ["rl", "0x0", "0x1", image]:
+            errors.append(f"the command field shows {shown!r}")
+        end = time.time() + 5
+        while window.command_worker is not None and window.command_worker.isRunning() \
+                and time.time() < end:
+            app.processEvents()
+            time.sleep(0.01)
+
+        ran, shown = [], []
+        window.run_command = lambda cmd, key, callback=None: ran.append(cmd)
+        window.show_message = lambda title, message, kind="Information": shown.append(title)
+        window.equiv_command_field.setText(f"wl 0x0 '{rkfw}'")
+        window.run_manual_command()
+        if ran or shown != ["rkfw_detected_title"]:
+            errors.append(f"wl 0x0 of an update.img: ran {ran}, shown {shown}")
+    finally:
+        window.cleanup()
+        window.deleteLater()
+        app.processEvents()
+
+
 def run_window(app, lang):
     settings = AppSettings()
     manager = TranslationManager(lang=lang, settings=settings)
@@ -3287,6 +3345,7 @@ def main():
     check_linux_usb_access(app)
     check_updates(app)
     check_settings_and_command_line(app)
+    check_command_line_paths(app)
     check_native_macos_style(app)
     check_layout(app)
     check_drag_and_drop(app)
