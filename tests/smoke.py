@@ -209,7 +209,7 @@ def check_decompression():
         dest = os.path.join(work, f"out-{kind}.img")
         result = {}
         worker = DecompressWorker(src, kind, dest)
-        worker.finished.connect(lambda p: result.update(ok=p))
+        worker.done.connect(lambda p: result.update(ok=p))
         worker.failed.connect(lambda k, m: result.update(failed=(k, m)))
         worker.run()  # synchronously, on this thread
         if result.get("ok") != dest:
@@ -225,7 +225,7 @@ def check_decompression():
         bad_dest = dest + ".bad"
         result = {}
         worker = DecompressWorker(truncated, kind, bad_dest)
-        worker.finished.connect(lambda p: result.update(ok=p))
+        worker.done.connect(lambda p: result.update(ok=p))
         worker.failed.connect(lambda k, m: result.update(failed=(k, m)))
         worker.run()
         if result.get("failed", ("",))[0] != "corrupt":
@@ -1223,7 +1223,7 @@ def check_cancel(app):
     prep = RKFWPrepWorker(image, info, rkaf, tempfile.mkdtemp(dir=_tmp),
                           TranslationManager(lang="en"))
     prep.failed.connect(lambda kind, msg: outcome.append(kind))
-    prep.finished.connect(lambda paths: outcome.append("finished"))
+    prep.done.connect(lambda paths: outcome.append("finished"))
     prep.stop()
     prep.run()
     if outcome != ["cancelled"]:
@@ -1322,7 +1322,7 @@ def check_verify_after_write(app):
 
     got = []
     hasher = FileHashWorker(image, length=1000)
-    hasher.finished.connect(got.append)
+    hasher.done.connect(got.append)
     hasher.run()
     if got != [hashlib.md5(data[:1000]).hexdigest()]:
         errors.append("FileHashWorker(length=) didn't hash just the prefix")
@@ -1488,7 +1488,7 @@ def check_chip_and_device_lock(app):
         # The partition read waits for the lock.
         done = []
         ppt = workers.PartitionPPTWorker()
-        ppt.finished.connect(lambda out, code: done.append((out, code)))
+        ppt.done.connect(lambda out, code: done.append((out, code)))
         utils.DEVICE_LOCK.acquire()
         try:
             ppt.start()
@@ -3255,6 +3255,39 @@ def check_command_line_paths(app):
         app.processEvents()
 
 
+def check_worker_outlives_its_owner(app):
+    """A worker whose owner drops it in the slot of its result, while run()
+    hasn't returned yet, isn't deleted mid-run: that aborted the app right
+    after the MD5 reached 100% (#87, #19). Emitting and then lingering in
+    run() makes the race certain instead of rare."""
+    from rkdeveloptool_gui import workers
+
+    class Lingering(workers.FileHashWorker):
+        def run(self):
+            super().run()
+            time.sleep(0.3)             # still in run() when the slot runs
+
+    work = tempfile.mkdtemp(dir=_tmp)
+    path = os.path.join(work, "x.img")
+    with open(path, "wb") as f:
+        f.write(b"x" * 4096)
+    owner, got = {}, []
+
+    def hashed(digest):
+        got.append(digest)
+        owner.clear()                   # the only reference, as on_md5_done did
+
+    owner["worker"] = Lingering(path)
+    owner["worker"].done.connect(hashed)
+    owner["worker"].start()
+    end = time.time() + 5
+    while (not got or workers.Worker._alive) and time.time() < end:
+        app.processEvents()
+        time.sleep(0.01)
+    if len(got) != 1 or workers.Worker._alive:
+        errors.append(f"worker dropped mid-run: got {got}, still alive {len(workers.Worker._alive)}")
+
+
 def run_window(app, lang):
     settings = AppSettings()
     manager = TranslationManager(lang=lang, settings=settings)
@@ -3300,6 +3333,7 @@ def main():
         errors.append("app icon is empty: assets/icons missing from the installed package")
 
     check_translations()
+    check_worker_outlives_its_owner(app)
     check_qt_translation(app)
     check_burn_address(app)
     check_theme_poll(app)

@@ -18,6 +18,31 @@ from . import utils
 from .utils import RKTOOL, parse_chip_info
 
 
+class Worker(QThread):
+    """A QThread that stays alive until its run() has returned.
+
+    Callers drop their reference in the slot of the worker's result signal,
+    which can run before run() has returned; if that was the last reference,
+    Python deleted a running QThread and Qt aborted ("QThread: Destroyed
+    while thread is still running", #19, #87). The worker holds itself from
+    start() until Qt's own finished() and wait() say the thread is done.
+    Result signals are called `done`, so they don't hide that finished().
+    """
+    _alive = set()
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.finished.connect(self._release)
+
+    def start(self, *args):
+        Worker._alive.add(self)
+        super().start(*args)
+
+    def _release(self):
+        self.wait()
+        Worker._alive.discard(self)
+
+
 class DeviceWorker(QThread):
     """Device detection worker thread"""
     device_found = Signal(list, str, str)  # devices, mode, chip_info
@@ -108,9 +133,9 @@ class DeviceWorker(QThread):
         self.running = False
 
 
-class PartitionPPTWorker(QThread):
+class PartitionPPTWorker(Worker):
     """Background worker to run `rkdeveloptool ppt` and emit output."""
-    finished = Signal(str, int)
+    done = Signal(str, int)
 
     def __init__(self):
         super().__init__()
@@ -134,9 +159,9 @@ class PartitionPPTWorker(QThread):
             out = re.sub(r'\[[0-9;]*m', '', out)  # Text-form color codes
             out = re.sub(r'\[[0-9]+[A-K]', '', out)  # Text-form cursor/clear codes
             code = result.returncode
-            self.finished.emit(out, code)
+            self.done.emit(out, code)
         except Exception as e:
-            self.finished.emit(str(e), 1)
+            self.done.emit(str(e), 1)
 
 
 class CommandWorker(QThread):
@@ -367,7 +392,7 @@ class CommandWorker(QThread):
             pass
 
 
-class RKFWPrepWorker(QThread):
+class RKFWPrepWorker(Worker):
     """Unpack an RKFW update.img in the background before flashing.
 
     CRC-verifies the embedded RKAF archive and extracts the Loader,
@@ -389,7 +414,7 @@ class RKFWPrepWorker(QThread):
 
     progress = Signal(int)
     log = Signal(str)
-    finished = Signal(object)
+    done = Signal(object)
     failed = Signal(str, str)
 
     def __init__(self, firmware_path, rkfw_info, rkaf_info, tmp_dir, manager,
@@ -494,14 +519,14 @@ class RKFWPrepWorker(QThread):
 
         self.progress.emit(100)
         self.log.emit(f"[OK] {self.tr('rkfw_unpack_done')}")
-        self.finished.emit({
+        self.done.emit({
             'loader': loader_path,
             'parameter': param_path,
             'parts': part_items,
         })
 
 
-class DecompressWorker(QThread):
+class DecompressWorker(Worker):
     """Decompress an .img.xz / .img.gz / .img.bz2 to a plain image file.
 
     rkdeveloptool can only write a file as-is, so a compressed distro image
@@ -516,7 +541,7 @@ class DecompressWorker(QThread):
     """
 
     progress = Signal(int)
-    finished = Signal(str)
+    done = Signal(str)
     failed = Signal(str, str)
 
     _OPENERS = {"xz": lzma.open, "gzip": gzip.open, "bzip2": bz2.open}
@@ -538,7 +563,7 @@ class DecompressWorker(QThread):
             kind, message = 'error', str(e)
         if kind is None:
             self.progress.emit(100)
-            self.finished.emit(self.dest_path)
+            self.done.emit(self.dest_path)
             return
         try:
             os.remove(self.dest_path)
@@ -578,14 +603,14 @@ class DecompressWorker(QThread):
         return None, ''
 
 
-class CallWorker(QThread):
+class CallWorker(Worker):
     """Run one blocking call (a device query) off the GUI thread.
 
     Emits finished(result), where result is the call's return value or the
     exception it raised.
     """
 
-    finished = Signal(object)
+    done = Signal(object)
 
     def __init__(self, fn):
         super().__init__()
@@ -596,15 +621,15 @@ class CallWorker(QThread):
             result = self._fn()
         except Exception as e:
             result = e
-        self.finished.emit(result)
+        self.done.emit(result)
 
 
-class FileHashWorker(QThread):
+class FileHashWorker(Worker):
     """Compute a file's MD5 hash in the background (big images would
     otherwise freeze the GUI for the whole read)."""
 
     progress = Signal(int)
-    finished = Signal(str)  # hex digest, or '' on error
+    done = Signal(str)  # hex digest, or '' on error
 
     def __init__(self, file_path, length=None):
         super().__init__()
@@ -634,7 +659,7 @@ class FileHashWorker(QThread):
                         last_pct[0] = pct
                         self.progress.emit(pct)
         except OSError:
-            self.finished.emit('')
+            self.done.emit('')
             return
         self.progress.emit(100)
-        self.finished.emit(h.hexdigest())
+        self.done.emit(h.hexdigest())

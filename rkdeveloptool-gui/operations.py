@@ -293,7 +293,7 @@ def read_partition_table(gui):
 
         gui._partition_refresh_lock = True
         gui.partition_worker = PartitionPPTWorker()
-        gui.partition_worker.finished.connect(safe_slot(lambda out, code: on_partition_ppt_finished(gui, out, code)))
+        gui.partition_worker.done.connect(safe_slot(lambda out, code: on_partition_ppt_finished(gui, out, code)))
         gui.partition_worker.start()
 
         gui.log_message(gui.tr('reading_partitions'))
@@ -633,7 +633,7 @@ def _flash_rkfw_firmware(gui, firmware_path):
     gui._rkfw_tmp_dir = tmp_dir
     worker.progress.connect(safe_slot(lambda v: _on_rkfw_prep_progress(gui, v)))
     worker.log.connect(safe_slot(gui.log_message))
-    worker.finished.connect(safe_slot(lambda paths: _start_rkfw_steps(gui, paths, tmp_dir)))
+    worker.done.connect(safe_slot(lambda paths: _start_rkfw_steps(gui, paths, tmp_dir)))
     worker.failed.connect(safe_slot(lambda kind, msg: _on_rkfw_prep_failed(gui, kind, msg, tmp_dir)))
     worker.start()
 
@@ -950,7 +950,7 @@ def _verify_rkfw_parts(gui, tmp_dir):
                     pass
                 check(index + 1)
 
-            compare.finished.connect(safe_slot(compared))
+            compare.done.connect(safe_slot(compared))
             compare.start()
 
         sectors = -(-size // SECTOR_SIZE)
@@ -1089,7 +1089,7 @@ def _when_board_answers(gui, on_ready, on_fail, attempt=1):
             _show_rkfw_message(gui, "loader_no_answer_title", gui.tr("loader_no_answer"))
             on_fail()
 
-    probe.finished.connect(safe_slot(answered))
+    probe.done.connect(safe_slot(answered))
     probe.start()
 
 
@@ -1415,7 +1415,7 @@ def _burn_with_confirm(gui, file_path, address, on_confirm, on_cancel=None,
             gui._capacity_worker = None
             show(md5sum, result if isinstance(result, int) else None)
 
-        query.finished.connect(safe_slot(on_capacity))
+        query.done.connect(safe_slot(on_capacity))
         query.start()
 
     worker = FileHashWorker(file_path)
@@ -1425,7 +1425,7 @@ def _burn_with_confirm(gui, file_path, address, on_confirm, on_cancel=None,
     # aborting the process.
     gui._md5_worker = worker
     worker.progress.connect(safe_slot(lambda v: gui.progress_bar.setValue(v)))
-    worker.finished.connect(safe_slot(on_md5_done))
+    worker.done.connect(safe_slot(on_md5_done))
     worker.start()
 
 
@@ -1461,7 +1461,7 @@ def _burn_file(gui, file_path, address, make_cmd):
                 return
             write(path, cleanup)
 
-        query.finished.connect(safe_slot(got))
+        query.done.connect(safe_slot(got))
         query.start()
 
     def write(path, cleanup):
@@ -1594,10 +1594,10 @@ def _verify_written(gui, path, address, size, expected_md5, cleanup, on_result=N
                 _show_rkfw_message(gui, "verify_mismatch_title",
                                    gui.tr("verify_mismatch_message").format(name))
 
-            scan.finished.connect(safe_slot(scanned))
+            scan.done.connect(safe_slot(scanned))
             scan.start()
 
-        worker.finished.connect(safe_slot(compared))
+        worker.done.connect(safe_slot(compared))
         worker.start()
 
     # The write's worker is still winding down inside its finished signal.
@@ -1682,7 +1682,7 @@ def _with_plain_image(gui, file_path, on_ready):
     _set_image_prep_busy(gui, True)
     gui.progress_bar.setValue(0)
     worker.progress.connect(safe_slot(progress))
-    worker.finished.connect(safe_slot(done))
+    worker.done.connect(safe_slot(done))
     worker.failed.connect(safe_slot(failed))
     worker.start()
 
