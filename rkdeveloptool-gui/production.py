@@ -87,7 +87,7 @@ class ProductionLine:
                 self.md5 = md5sum
                 self._wait_for_board()
 
-            worker.finished.connect(safe_slot(hashed))
+            worker.done.connect(safe_slot(hashed))
             worker.start()
 
         operations._with_plain_image(self.gui, image_path, ready)
@@ -99,7 +99,7 @@ class ProductionLine:
             def unpacked(*_):
                 if self.state == PREPARING and self.image is None:
                     self._stop()
-            decompressing.finished.connect(safe_slot(unpacked))
+            decompressing.done.connect(safe_slot(unpacked))
             decompressing.failed.connect(safe_slot(unpacked))
         elif self.state == PREPARING and self.image is None:
             self._stop()
@@ -295,10 +295,10 @@ class ProductionLine:
                     else:
                         finish(self.tr("verify_mismatch_title"), f"{md5sum} != {self.md5}")
 
-                scan.finished.connect(safe_slot(scanned))
+                scan.done.connect(safe_slot(scanned))
                 scan.start()
 
-            worker.finished.connect(safe_slot(compared))
+            worker.done.connect(safe_slot(compared))
             worker.start()
 
         sectors = -(-size // SECTOR)
