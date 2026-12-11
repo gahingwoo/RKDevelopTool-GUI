@@ -7,9 +7,11 @@ plus an RKBOOT/<CHIP>MINIALL.ini saying how to combine them, and boot_merger
 itself is an x86 Linux binary. The layout here follows the open-source
 boot_merger.c (rockchip-linux/u-boot, tools/rockchip) for the original
 "BOOT" format. The newer "LDR " format used by NEWIDB chips (RK35xx, RV1106,
-...) adds a "UsbHead" and a "FlashHead" entry, each an RKNS header (magic,
-image table, SHA-256 of each image and of the header itself; see
-header0_info_v2 in mainline U-Boot's tools/rkcommon.c). Its details were
+...) adds a "UsbHead" and a "FlashHead" entry, each an idblock header (magic,
+image table, SHA-256 of each image; see header0_info_v2 in mainline U-Boot's
+tools/rkcommon.c). An unsigned header is RKNS and carries a SHA-256 of
+itself at 0x600; a signed one is RKSS and carries an RSA-PSS signature
+there instead. Its details were
 read off Rockchip-built loaders: generating rk3576_spl_loader_v1.09.107.bin
 and rk3588_spl_loader_v1.15.113.bin from the matching rkbin commits gives
 the same bytes apart from the build time and the CRC that covers it.
@@ -37,11 +39,18 @@ ENTRY_472 = 2
 ENTRY_LOADER = 4
 
 RKNS_MAGIC = b"RKNS"
+RKSS_MAGIC = b"RKSS"
 RKNS_HASH_AT = 0x600
 RKNS_WORDS_AT = 0x58        # [BOOT1_PARAM] WORD_0..WORD_7
 RKNS_IMAGES_AT = 0x78
 RKNS_IMAGE_SIZE = 88
 RKNS_MAX_IMAGES = 4
+RKNS_KEY_AT = 0x200         # RKSS: RSA modulus (little-endian)
+RKNS_EXPONENT_AT = 0x400    # RKSS: RSA exponent (little-endian)
+
+# The "LDR " header records both flags just before its reserved area.
+LDR_SIGN_FLAG_AT = 0x2b     # 'S' for a signed Loader
+LDR_RC4_FLAG_AT = 0x2c      # non-zero: loader entries are RC4 encrypted
 
 _RC4_KEY = bytes([124, 78, 3, 4, 85, 5, 9, 7, 45, 44, 123, 56, 23, 13, 23, 17])
 
@@ -294,21 +303,89 @@ def loader_entries(data):
     return entries
 
 
-def _check_rkns(idb):
-    if idb[:4] != RKNS_MAGIC:
+def _mgf1(seed, length):
+    """MGF1 with SHA-256, as RSA-PSS uses it."""
+    out = bytearray()
+    counter = 0
+    while len(out) < length:
+        out += hashlib.sha256(seed + counter.to_bytes(4, "big")).digest()
+        counter += 1
+    return bytes(out[:length])
+
+
+def _verify_pss(message, signature, modulus, exponent):
+    """Verify an RSA-PSS/SHA-256 signature with the salt length equal to the
+    digest length, as rk_sign_tool writes it (little-endian on disk)."""
+    bits = modulus.bit_length()
+    if bits < 1024:
         return False
-    if hashlib.sha256(idb[:RKNS_HASH_AT]).digest() != idb[RKNS_HASH_AT:RKNS_HASH_AT + 32]:
+    em_len = (bits - 1 + 7) // 8
+    if len(signature) < em_len:
         return False
+    value = int.from_bytes(signature[:em_len], "little")
+    if value >= modulus:
+        return False
+    em = pow(value, exponent, modulus).to_bytes(em_len, "big")
+    h_len = hashlib.sha256().digest_size
+    if em_len < h_len + 2 or em[-1] != 0xBC:
+        return False
+    db_len = em_len - h_len - 1
+    masked_db = em[:db_len]
+    digest = em[db_len:db_len + h_len]
+    unused = 8 * em_len - (bits - 1)
+    if unused and masked_db[0] >> (8 - unused):
+        return False
+    db = bytes(a ^ b for a, b in zip(masked_db, _mgf1(digest, db_len)))
+    db = bytes([db[0] & (0xFF >> unused)]) + db[1:]
+    padding_len = db_len - h_len - 1
+    if padding_len < 0 or any(db[:padding_len]) or db[padding_len] != 1:
+        return False
+    salt = db[padding_len + 1:]
+    expected = hashlib.sha256(b"\0" * 8 + hashlib.sha256(message).digest() + salt).digest()
+    return digest == expected
+
+
+def _idblock_problem(idb):
+    """Why `idb` isn't a bootloader image the boot ROM would accept, or None."""
+    if len(idb) < RKNS_HASH_AT + 32:
+        return "the header is cut short"
+    magic = idb[:4]
+    if magic == RKNS_MAGIC:
+        if hashlib.sha256(idb[:RKNS_HASH_AT]).digest() != idb[RKNS_HASH_AT:RKNS_HASH_AT + 32]:
+            return "the header hash doesn't match"
+    elif magic == RKSS_MAGIC:
+        if len(idb) < RKNS_EXPONENT_AT + 16:
+            return "the signed header is cut short"
+        flags, = struct.unpack_from("<I", idb, 12)
+        if not flags & 1:
+            return "the signed header uses an unsupported hash"
+        modulus = int.from_bytes(idb[RKNS_KEY_AT:RKNS_EXPONENT_AT], "little")
+        exponent = int.from_bytes(idb[RKNS_EXPONENT_AT:RKNS_EXPONENT_AT + 16], "little")
+        em_len = (modulus.bit_length() - 1 + 7) // 8 if modulus.bit_length() >= 1024 else 0
+        if not em_len or len(idb) < RKNS_HASH_AT + em_len:
+            return "the signed header is cut short"
+        signature = idb[RKNS_HASH_AT:RKNS_HASH_AT + em_len]
+        if not _verify_pss(idb[:RKNS_HASH_AT], signature, modulus, exponent):
+            return "the signature doesn't verify"
+    else:
+        return f"its magic is {magic!r}, not RKNS or RKSS"
     for i in range(RKNS_MAX_IMAGES):
         at = RKNS_IMAGES_AT + i * RKNS_IMAGE_SIZE
+        if at + RKNS_IMAGE_SIZE > len(idb):
+            return "the image table is cut short"
         size_and_off, = struct.unpack_from("<I", idb, at)
         if not size_and_off:
             continue
         start, count = (size_and_off & 0xFFFF) * SECTOR, (size_and_off >> 16) * SECTOR
         image = idb[start:start + count]
         if len(image) != count or hashlib.sha256(image).digest() != idb[at + 24:at + 56]:
-            return False
-    return True
+            return f"component {i + 1} doesn't match its hash"
+    return None
+
+
+def _check_rkns(idb):
+    """Kept for callers of the old name; True when `idb` verifies."""
+    return _idblock_problem(idb) is None
 
 
 def idblock_from_loader(data):
@@ -318,16 +395,27 @@ def idblock_from_loader(data):
     rkdeveloptool's ul writes correctly. Raises LoaderMergeError when the
     result doesn't verify, so nothing broken gets written.
 
+    Both unsigned (RKNS) and signed (RKSS) Loaders are accepted: the
+    signature is checked with the key embedded in the FlashHead itself.
+
     rkdeveloptool 1.32's ul doesn't know the NEWIDB layout: on an RK3576 it
     wrote an RKNS header whose image hashes didn't match what followed, the
     boot ROM rejected it and the board came back in Maskrom.
     """
     if data[:4] != TAG_LDR:
         return None
-    flash = [rc4_sectors(blob) for kind, _, blob in loader_entries(data) if kind == ENTRY_LOADER]
-    if not flash or flash[0][:4] != RKNS_MAGIC:
+    entries = loader_entries(data)
+    encrypted = data[LDR_RC4_FLAG_AT] != 0
+    flash = [(name, rc4_sectors(blob) if encrypted else blob)
+             for kind, name, blob in entries if kind == ENTRY_LOADER]
+    start = next((i for i, (name, _) in enumerate(flash) if name == "FlashHead"), None)
+    if start is None:
+        start = next((i for i, (_, blob) in enumerate(flash)
+                      if blob[:4] in (RKNS_MAGIC, RKSS_MAGIC)), None)
+    if start is None:
         raise LoaderMergeError("the Loader has no FlashHead")
-    idb = b"".join(flash)
-    if not _check_rkns(idb):
-        raise LoaderMergeError("the Loader's bootloader image doesn't verify")
+    idb = b"".join(blob for _, blob in flash[start:])
+    problem = _idblock_problem(idb)
+    if problem:
+        raise LoaderMergeError(f"the Loader's bootloader image doesn't verify ({problem})")
     return idb
