@@ -2112,6 +2112,73 @@ def check_loader_before_write(app):
          ops._board_answers, ops.READY_ATTEMPTS, ops.READY_INTERVAL_MS) = real
 
 
+def check_maskrom_switch_hint(app):
+    """`rd 3` re-enumerates the board in Maskrom: that is the user's own
+    switch, so the reconnect must not ask for a Loader again."""
+    from PySide6.QtWidgets import QMessageBox
+
+    from rkdeveloptool_gui import operations as ops
+
+    window = RKDevToolGUI(TranslationManager(lang="en", settings=AppSettings()),
+                          settings=AppSettings())
+    window.stop_device_detection()
+    shown, ran, callbacks = [], [], []
+    real_exec = QMessageBox.exec
+    QMessageBox.exec = lambda self: shown.append(self.text()) or QMessageBox.StandardButton.No
+
+    def fake_run(cmd, key, callback=None):
+        ran.append((cmd[1], cmd[2]))
+        callbacks.append(callback)
+
+    window.run_command = fake_run
+    window.command_worker = None
+    try:
+        # Loader -> Maskrom: the switch is pending until the board comes back.
+        window.on_device_found(["DevNo=1\tVid=0x2207,Pid=0x350e,LocationID=101\tLoader"],
+                               "Loader", "RK3576")
+        window.maskrom_device_shown_hint = False
+        shown.clear()
+        ops.enter_maskrom_mode(window)
+        if ran != [("rd", "3")] or window._entering_maskrom_until <= time.monotonic():
+            errors.append(f"enter Maskrom ran {ran}, pending {window._entering_maskrom_until}")
+        window.on_device_lost()
+        shown.clear()
+        window.on_device_found(["DevNo=1\tVid=0x2207,Pid=0x350e,LocationID=101\tMaskrom"],
+                               "Maskrom", "unknown_chip")
+        if shown:
+            errors.append(f"entering Maskrom popped {shown}")
+        if not window.maskrom_device_shown_hint:
+            errors.append("the switch didn't suppress the later Loader hint")
+        if "Entered Maskrom mode" not in window.log_output.toPlainText():
+            errors.append("the switch wasn't logged")
+
+        # A failed rd 3 clears the suppression, so a real Maskrom board still
+        # gets its one-time hint.
+        window.on_device_lost()
+        window.on_device_found(["DevNo=1\tVid=0x2207,Pid=0x350e,LocationID=101\tLoader"],
+                               "Loader", "RK3576")
+        window.maskrom_device_shown_hint = True
+        ops.enter_maskrom_mode(window)
+        callbacks[-1](False, "failed")
+        if window._entering_maskrom_until:
+            errors.append("a failed rd 3 kept the Loader hint suppressed")
+
+        # Already in Maskrom: the button says so and suppresses the hint.
+        window.device_mode, window.current_device = "Maskrom", "dev"
+        window.maskrom_device_shown_hint = False
+        shown.clear()
+        ops.enter_maskrom_mode(window)
+        if not shown or "already" not in shown[0].lower():
+            errors.append(f"already-Maskrom dialog: {shown}")
+        if not window.maskrom_device_shown_hint:
+            errors.append("already-Maskrom didn't suppress the Loader hint")
+    finally:
+        QMessageBox.exec = real_exec
+        window.cleanup()
+        window.deleteLater()
+        app.processEvents()
+
+
 def check_rfi_capacity(app):
     """The pre-flight storage size comes from real rfi output, exactly."""
     import subprocess as sp
@@ -3360,6 +3427,7 @@ def main():
     check_rkfw_read_back(app)
     check_reset_after_write(app)
     check_loader_before_write(app)
+    check_maskrom_switch_hint(app)
     check_rfi_capacity(app)
     check_idb_command()
     check_rkfw_loader_once(app)
