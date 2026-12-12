@@ -247,6 +247,12 @@ def _partition_length_arg(gui, info):
     return hex(remaining) if remaining > 0 else None
 
 
+# How long after `rd 3` the board may take to re-enumerate in Maskrom. While
+# this is pending, on_device_found() must not mistake that reconnect for a
+# fresh Maskrom board and ask the user to load a Loader.
+MASKROM_SWITCH_TIMEOUT_S = 30
+
+
 def enter_maskrom_mode(gui):
     """Switch a device in Loader mode back into Maskrom mode.
 
@@ -261,10 +267,21 @@ def enter_maskrom_mode(gui):
         return
     mode = getattr(gui, 'device_mode', '') or ''
     if 'Maskrom' in mode:
+        # The user explicitly asked for Maskrom, so don't let a later failed
+        # command turn into the "load a Loader?" hint either.
+        gui._entering_maskrom_until = 0.0
+        gui.maskrom_device_shown_hint = True
         gui.show_message("already_maskrom_title", "already_maskrom_message", "Information")
         return
+    gui._entering_maskrom_until = time.monotonic() + MASKROM_SWITCH_TIMEOUT_S
+
+    def done(success, output):
+        if not success:
+            # `rd 3` didn't take: don't suppress the next real hint.
+            gui._entering_maskrom_until = 0.0
+
     gui.log_message(f"[INFO] {gui.tr('entering_maskrom')}")
-    gui.run_command([RKTOOL, "rd", "3"], "entering_maskrom")
+    gui.run_command([RKTOOL, "rd", "3"], "entering_maskrom", done)
 
 
 def enter_loader_mode(gui):
