@@ -200,6 +200,7 @@ class RKDevToolGUI(QMainWindow):
         self._partition_refresh_lock = False
         self.loader_loaded = False  # Track if loader has been loaded
         self.maskrom_device_shown_hint = False  # Track if we've shown loader hint for current device
+        self._entering_maskrom_until = 0.0  # `rd 3` switch pending; see enter_maskrom_mode()
         self.debug_enabled = False  # Track debug logging state
 
         # UI Setup
@@ -903,9 +904,18 @@ class RKDevToolGUI(QMainWindow):
             # Detect supported storage types for the connected device
             detect_supported_storage_types(self)
             
+            # `rd 3` makes the board re-enumerate in Maskrom. That is the
+            # switch the user just asked for, not a fresh Maskrom board that
+            # needs a Loader, so don't show the hint for it.
+            switching = ("Maskrom" in mode
+                         and time.monotonic() < getattr(self, '_entering_maskrom_until', 0.0))
+            if switching:
+                self._entering_maskrom_until = 0.0
+                self.maskrom_device_shown_hint = True
+                self.log_message(f"[OK] {self.tr('entered_maskrom')}")
             # Show dialog only once when device connects in Maskrom mode AND no chip info
             # (the production line loads the Loader itself).
-            if ("Maskrom" in mode and not self.maskrom_device_shown_hint
+            elif ("Maskrom" in mode and not self.maskrom_device_shown_hint
                     and not self.loader_loaded and not self.production.active):
                 self.maskrom_device_shown_hint = True  # Set immediately to prevent repeat
                 self._show_loader_hint()
@@ -1532,6 +1542,9 @@ class RKDevToolGUI(QMainWindow):
         # The production line records each board's result instead of
         # stopping for a dialog.
         in_line = self.production.active
+        if not success and description_key == "entering_maskrom":
+            # `rd 3` failed, so don't keep suppressing the Loader hint.
+            self._entering_maskrom_until = 0.0
         # Take the callback before calling it: a callback that starts the
         # next command registers that command's callback, which clearing it
         # afterwards used to throw away (the chain then stopped silently).

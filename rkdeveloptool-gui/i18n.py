@@ -543,6 +543,7 @@ TRANSLATIONS = {
         
         "rebooting": "重启中...",
         "entering_maskrom": "正在切换到 Maskrom 模式...",
+        "entered_maskrom": "已进入 Maskrom 模式",
         "reading_device_info": "读取设备信息中...",
         "read_flash_id_btn": "读取 Flash ID",
         "read_flash_info_btn": "读取 Flash 信息",
@@ -1276,6 +1277,7 @@ TRANSLATIONS = {
         
         "rebooting": "Rebooting...",
         "entering_maskrom": "Switching to Maskrom mode...",
+        "entered_maskrom": "Entered Maskrom mode",
         "reading_device_info": "Reading device information...",
         "test_connection": "Testing connection...",
         "exporting_log": "Exporting system log...",
