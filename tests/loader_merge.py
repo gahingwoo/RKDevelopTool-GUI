@@ -17,6 +17,9 @@ and CRC, and checks the layout those three files have:
 - Both end in Rockchip's CRC-32 of everything before it.
 - The bootloader a NEWIDB Loader puts at sector 0x40 (what rkdeveloptool's
   ul gets wrong on an RK3576) is FlashHead + Boost + Data + Boot, decrypted.
+- A signed (RKSS) FlashHead, built here with a throwaway RSA key and an
+  RSA-PSS/SHA-256 signature (32-byte salt, little-endian on disk), is
+  accepted; a changed header, signature or component is refused.
 
 It also builds a Loader through loader_fetch from a file:// copy of rkbin.
 
@@ -333,10 +336,155 @@ def check_idblock():
         errors.append("a Loader with a damaged FlashBoot gave an idblock")
 
 
+def _prime(rng, bits):
+    while True:
+        n = rng.getrandbits(bits) | (3 << (bits - 2)) | 1
+        if any(n % p == 0 for p in (3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37)):
+            continue
+        d, r = n - 1, 0
+        while not d & 1:
+            d, r = d >> 1, r + 1
+        for _ in range(20):
+            x = pow(rng.randrange(2, n - 1), d, n)
+            if x in (1, n - 1):
+                continue
+            for _ in range(r - 1):
+                x = pow(x, 2, n)
+                if x == n - 1:
+                    break
+            else:
+                break
+        else:
+            return n
+
+
+def rsa_key(seed, bits=2048):
+    """A throwaway RSA key, the same one every run."""
+    import random
+    rng = random.Random(seed)
+    while True:
+        p, q = _prime(rng, bits // 2), _prime(rng, bits // 2)
+        n, phi = p * q, (p - 1) * (q - 1)
+        if n.bit_length() == bits and phi % 65537:
+            return n, 65537, pow(65537, -1, phi)
+
+
+def mgf1(seed, length):
+    out = b""
+    counter = 0
+    while len(out) < length:
+        out += hashlib.sha256(seed + counter.to_bytes(4, "big")).digest()
+        counter += 1
+    return out[:length]
+
+
+def sign_pss(message, n, d, salt):
+    """RSA-PSS/SHA-256 (RFC 8017 EMSA-PSS), signature big-endian int."""
+    em_bits = n.bit_length() - 1
+    em_len = (em_bits + 7) // 8
+    h = hashlib.sha256(b"\0" * 8 + hashlib.sha256(message).digest() + salt).digest()
+    db = b"\0" * (em_len - len(salt) - 32 - 2) + b"\1" + salt
+    masked = bytearray(a ^ b for a, b in zip(db, mgf1(h, len(db))))
+    masked[0] &= 0xFF >> (8 * em_len - em_bits)
+    return pow(int.from_bytes(bytes(masked) + h + b"\xbc", "big"), d, n)
+
+
+def rkss_header(rkns, n, e, d, salt=None):
+    """An RKNS header turned into the RKSS one rk_sign_tool writes: key at
+    0x200/0x400 and the PSS signature of the first 0x600 bytes at 0x600,
+    all little-endian."""
+    head = bytearray(rkns)
+    head[:4] = b"RKSS"
+    head[0x200:0x400] = n.to_bytes(0x200, "little")
+    head[0x400:0x410] = e.to_bytes(16, "little")
+    head[0x600:0x800] = b"\0" * 0x200
+    salt = salt if salt is not None else hashlib.sha256(b"salt").digest()
+    sig = sign_pss(bytes(head[:0x600]), n, d, salt)
+    head[0x600:0x600 + 256] = sig.to_bytes(256, "little")
+    return bytes(head)
+
+
+def with_flash_head(loader, head, encrypted=True):
+    """`loader` with its FlashHead entry replaced and the CRC redone."""
+    info = read_loader(loader)
+    at = info["entries"][3][4]
+    out = bytearray(loader)
+    out[at:at + len(head)] = rc4_512(head) if encrypted else head
+    out[-4:] = struct.pack("<I", crc32_rk(bytes(out[:-4])))
+    return bytes(out)
+
+
+def decrypted(loader):
+    """`loader` with rc4Flag clear and its loader entries stored plain."""
+    info = read_loader(loader)
+    out = bytearray(loader)
+    out[0x2c] = 0
+    for kind, _, data, _, at in info["entries"]:
+        if kind == 4:
+            out[at:at + len(data)] = rc4_512(data)
+    out[-4:] = struct.pack("<I", crc32_rk(bytes(out[:-4])))
+    return bytes(out)
+
+
+def refused(loader, what):
+    try:
+        loader_merge.idblock_from_loader(loader)
+    except loader_merge.LoaderMergeError:
+        return
+    errors.append(what)
+
+
+def check_signed_idblock():
+    """A signed (RKSS) Loader gives the same idblock with the signed
+    header in front; a header, signature or component change, or a key
+    that didn't sign it, is refused. A Loader with rc4Flag clear is read
+    without decrypting."""
+    built = loader_merge.merge(loader_merge.parse_ini(NEW_INI), NEW_BLOBS.__getitem__, WHEN)
+    plain = loader_merge.idblock_from_loader(built)
+    n, e, d = rsa_key("rkss test key")
+    head = rkss_header(plain[:0x1000], n, e, d)
+    signed = with_flash_head(built, head)
+    try:
+        idb = loader_merge.idblock_from_loader(signed)
+    except loader_merge.LoaderMergeError as err:
+        errors.append(f"a signed Loader was refused: {err}")
+        idb = None
+    check(idb is not None and idb[:0x1000] == head and idb[0x1000:] == plain[0x1000:],
+          "signed idblock isn't the RKSS header + boost + ddr + spl")
+
+    tampered = bytearray(head)
+    tampered[0x58] ^= 1                    # WORD_0, inside the signed part
+    refused(with_flash_head(built, bytes(tampered)), "a changed RKSS header was accepted")
+    tampered = bytearray(head)
+    tampered[0x600 + 17] ^= 1
+    refused(with_flash_head(built, bytes(tampered)), "a changed RKSS signature was accepted")
+    n2, e2, d2 = rsa_key("another key")
+    swapped = bytearray(rkss_header(plain[:0x1000], n2, e2, d2))
+    swapped[0x200:0x410] = head[0x200:0x410]
+    refused(with_flash_head(built, bytes(swapped)), "an RKSS header signed by another key "
+            "was accepted")
+    refused(with_flash_head(built, rkss_header(plain[:0x1000], n, e, d, salt=b"x" * 20)),
+            "an RKSS signature with a 20-byte salt was accepted")
+    info = read_loader(signed)
+    broken = bytearray(signed)
+    broken[info["entries"][-1][4] + 600] ^= 0xFF
+    refused(bytes(broken), "a signed Loader with a damaged FlashBoot gave an idblock")
+
+    for loader, want, what in ((built, plain, "a Loader"), (signed, idb, "a signed Loader")):
+        try:
+            got = loader_merge.idblock_from_loader(decrypted(loader))
+        except loader_merge.LoaderMergeError as err:
+            got = err
+        check(got == want, f"{what} with rc4Flag clear gave a different idblock ({got})"
+              if isinstance(got, Exception) else f"{what} with rc4Flag clear gave a "
+              "different idblock")
+
+
 check_new()
 check_old()
 check_bad_ini()
 check_idblock()
+check_signed_idblock()
 check_fetch()
 
 if errors:
