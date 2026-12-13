@@ -3,6 +3,15 @@
 Each release's notes come from its section here (packaging/release-notes.sh).
 Releases before 5.5.0 are listed on the GitHub releases page.
 
+## 5.7.3
+
+### Fixes
+
+- **Signed Loaders work in one-click flash** ([#91](https://github.com/gahingwoo/RKDevelopTool-GUI/pull/91) by @a15355447898a). A Loader whose bootloader header is signed (RKSS) was refused as damaged. Its RSA-PSS signature is now checked with the key in the header, and the image is written when it verifies.
+- **No Loader prompt after entering Maskrom** ([#92](https://github.com/gahingwoo/RKDevelopTool-GUI/pull/92) by @a15355447898a). Pressing Enter Maskrom brought the board back in Maskrom and then asked for a Loader as if a new board had been plugged in. The log now says the board entered Maskrom mode.
+
+**Full Changelog**: https://github.com/gahingwoo/RKDevelopTool-GUI/compare/5.7.2...5.7.3
+
 ## 5.7.2
 
 ### Fixes
