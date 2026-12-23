@@ -8,6 +8,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      macos:
+        description: The macOS jobs too (their runners are scarce)
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -24,20 +29,21 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # Oldest Python this tests, on the same image the release builds use.
-          - os: ubuntu-22.04
-            python: "3.9"
-          - os: ubuntu-latest
-            python: "3.13"
-          - os: macos-15
-            python: "3.12"
+        # Oldest Python this tests, on the same image the release builds use; the newest; macOS.
+        include: >-
+          ${{ fromJSON(github.event_name == 'workflow_dispatch' && !inputs.macos
+          && '[{"os":"ubuntu-22.04","python":"3.9"},{"os":"ubuntu-latest","python":"3.13"}]'
+          || '[{"os":"ubuntu-22.04","python":"3.9"},{"os":"ubuntu-latest","python":"3.13"},{"os":"macos-15","python":"3.12"}]') }}
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
+
+      # Needs neither Qt nor the install: a missing text is said before anything is downloaded.
+      - name: Texts, and that every smoke check is called
+        run: python tests/texts.py
 
       # Even the offscreen platform plugin links against EGL/GL and xkbcommon.
       - name: Install Qt runtime libraries
@@ -65,6 +71,7 @@ jobs:
 
   dmg-layout:
     name: DMG layout (macOS)
+    if: github.event_name != 'workflow_dispatch' || inputs.macos
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4

@@ -13,6 +13,7 @@ or does not decompress byte-for-byte, or an update check that gives the
 wrong answer, or settings / manual commands that don't take effect.
 
     pip install . && python tests/smoke.py
+    python tests/smoke.py check_burn_address check_cancel     only these
 """
 import faulthandler
 import os
@@ -3368,14 +3369,24 @@ def run_window(app, lang):
     app.processEvents()
 
 
+# Names given on the command line: only these run. Empty: all of them.
+_only = [a for a in sys.argv[1:] if a.startswith("check_")]
+
+
 def _timed(check):
     """Log each check and how long it took to stderr, which CI shows as it
     happens (stdout is buffered until the end)."""
     def run(*args):
+        if _only and check.__name__ not in _only:
+            return None
         start = time.monotonic()
+        before = len(errors)
         try:
             return check(*args)
         finally:
+            if len(errors) > before:
+                print(f"[smoke] FAILED {check.__name__}. To run only this one: "
+                      f"python tests/smoke.py {check.__name__}", file=sys.stderr, flush=True)
             print(f"[smoke] {check.__name__} {time.monotonic() - start:.1f}s", file=sys.stderr, flush=True)
     run.__name__ = check.__name__
     return run
@@ -3385,6 +3396,10 @@ def main():
     # CI stops the job at 15 minutes with no clue where it hung: dump every
     # thread's stack before that and exit.
     faulthandler.dump_traceback_later(13 * 60, exit=True)
+    unknown = [n for n in _only if not callable(globals().get(n))]
+    if unknown:
+        print("no such check: " + ", ".join(unknown), file=sys.stderr)
+        return 2
     for name, value in list(globals().items()):
         if name.startswith("check_") and callable(value):
             globals()[name] = _timed(value)
@@ -3453,7 +3468,7 @@ def main():
     check_drag_and_drop(app)
     check_decompression()
     check_burn_flow(app)
-    for lang in TRANSLATIONS:
+    for lang in [] if _only else TRANSLATIONS:
         print(f"--- starting main window, language={lang}", flush=True)
         run_window(app, lang)
 
